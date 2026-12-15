@@ -33,6 +33,7 @@
   --p-anthropic: #d4703f;
   --p-openai: #10a37f;
   --p-google: #4b7bec;
+  --p-moonshot: #b8408f;
   --sans:
     Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono:
@@ -64,6 +65,7 @@
   --p-anthropic: #cc6b3d;
   --p-openai: #1aae88;
   --p-google: #5b8af0;
+  --p-moonshot: #c24d99;
 }
 
 * {
@@ -231,6 +233,9 @@ main {
 }
 .prov-google {
   --p: var(--p-google);
+}
+.prov-moonshot-ai {
+  --p: var(--p-moonshot);
 }
 tr[class^="prov-"] td:first-child {
   box-shadow: inset 3px 0 0 var(--p, transparent);

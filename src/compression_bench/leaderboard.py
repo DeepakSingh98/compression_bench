@@ -50,12 +50,23 @@ PREVIEWS = json.loads((SITE / "previews/previews.json").read_text())
 # Original badges drawn over the text excerpts, hinting at each file's source; inlined without their license comment.
 BADGES = {p.stem: re.sub(r"<!--.*?-->\s*", "", p.read_text(), flags=re.S) for p in (SITE / "badges").glob("*.svg")}
 CHECKPOINT_HOURS = (1, 4, 8, 12)
-# Models take the CSS series slots --c1..--c8 in name order; the rest share --c-other.
-SLOTS = 8
-PROVIDERS = {"claude": "Anthropic", "gpt": "OpenAI", "gemini": "Google"}
+# CSS series slot (--c1..--c8) of each current model, fixed so a new model repaints no other; superseded models and
+# models not listed share --c-other.
+COLORS = {
+    "claude-5-2-fable": 0,
+    "claude-5-5-opus": 1,
+    "claude-5-5-sonnet": 2,
+    "gemini-4-neon": 3,
+    "gemini-4-carbon": 4,
+    "gpt-6-2-astra": 5,
+    "gpt-6-2-sol": 6,
+    "Kimi-K3.1-Pro": 7,
+}
+PROVIDERS = {"claude": "Anthropic", "gpt": "OpenAI", "gemini": "Google", "Kimi": "Moonshot AI"}
 # Display names of the model IDs in the records; other models show their ID.
 NAMES = {
     "claude-5-1-fable": "Claude Fable 5.1",
+    "claude-5-2-fable": "Claude Fable 5.2",
     "claude-5-5-opus": "Claude Opus 5.5",
     "claude-5-5-sonnet": "Claude Sonnet 5.5",
     "gemini-4-carbon": "Gemini 4 Carbon",
@@ -66,6 +77,7 @@ NAMES = {
     "gpt-6-1-terra": "GPT-6.1 Terra",
     "gpt-6-2-astra": "GPT-6.2 Astra",
     "gpt-6-2-sol": "GPT-6.2 Sol",
+    "Kimi-K3.1-Pro": "Kimi K3.1 Pro",
 }
 # Each modality's bucket in the breakdown of the benchmark; every file has equal weight, so a bucket's share is its count.
 BUCKETS = {
@@ -177,12 +189,11 @@ def site_data(results: Path) -> dict:
     paths = sorted(results.glob("*/*.json"))
     records = select([json.loads(p.read_text()) for p in paths])
     entries = {entry(r["run"]) for r in records}
-    models = sorted({m for _, m, _ in entries})
     model = {
         k: {
             "name": NAMES.get(m, m) + (f" ({e})" if e else ""),
             # A thinking level keeps its model's color and draws dashed.
-            "color": i if (i := models.index(m)) < SLOTS else None,
+            "color": COLORS.get(m),
             "dash": e is not None,
             "provider": PROVIDERS.get(m.split("-")[0]),
             "thinking": e or DEFAULT_THINKING.get(m.split("-")[0], "default"),
