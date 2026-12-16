@@ -341,12 +341,24 @@ function panels(el, model) {
   });
 }
 
+// The toggle above the table picks the curves as well as the rows: the short list, or every run. On the short list
+// each model has one curve, so a thinking level needs no dashes to tell it from its model.
+const view = (c) =>
+  $("#view-all")?.checked
+    ? c
+    : {
+        ...c,
+        series: c.series
+          .filter((s) => s.latest)
+          .map((s) => ({ ...s, dash: false })),
+      };
 const draw = {
-  index: () => ttcCard($("#ttc"), D),
-  corpus: () => ttcCard($("#ttc"), D),
+  index: () => ttcCard($("#ttc"), view(D)),
+  corpus: () => ttcCard($("#ttc"), view(D)),
   model: () => panels($("#panels"), D),
 }[document.body.dataset.page];
 draw();
+$$('input[name="view"]').forEach((i) => i.addEventListener("change", draw));
 let width = innerWidth;
 addEventListener("resize", () => {
   if (innerWidth === width) return;

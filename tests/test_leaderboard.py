@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 from compression_bench.corpora import CORPORA
-from compression_bench.leaderboard import TEAM, build, site_data
+from compression_bench.leaderboard import TEAM, build, short_list, site_data
 
 
 def _record(
@@ -89,6 +89,9 @@ def test_site_ranks_one_run_per_model_overall_and_per_corpus(tmp_path: Path) -> 
         ("claude-5-2-fable-max", None, None),
         ("gpt-6-2-sol", None, None),
     ]
+    # The short list keeps each current model's best thinking level, where a score on every corpus beats none, and the
+    # baselines.
+    assert [r["latest"] for r in data["overall"]] == [True, True, True, False, True]
     b, bmax, a = data["overall"][1], data["overall"][3], data["overall"][4]
     assert (_r3(b["scores"]), b["tokens"], b["calls"], b["budget"], b["provider"], b["color"], b["agent"]) == (
         [6.926, 6.472], 14_000_000, 4, "12h", "Anthropic", 0, "mini-SWE-agent"
@@ -116,6 +119,7 @@ def test_site_ranks_one_run_per_model_overall_and_per_corpus(tmp_path: Path) -> 
         ("XZ Utils", None, 3.463, None),
         ("claude-5-2-fable-max", 3, 1.731, [0.0, 1.731, 1.731, 1.731]),
     ]
+    assert [r["latest"] for r in cedict["rows"]] == [True, True, True, True, False]
     run = cedict["rows"][1]
     assert {k: run[k] for k in ("module_bytes", "instructions", "instruction_limit", "seconds", "tokens", "calls")} == {
         "module_bytes": 1_400_000,
@@ -173,6 +177,12 @@ def test_site_ranks_one_run_per_model_overall_and_per_corpus(tmp_path: Path) -> 
     )
     # Rows carry their provider as a stripe; the provider key stays out of the compact table header.
     assert '<tr class="prov-anthropic" data-href="models/claude-5-2-fable.html">' in index
+    # Rows off the short list are marked for CSS to hide until the reader picks every run; the toggle counts them all.
+    assert '<tr class="prov-anthropic extra" data-href="models/claude-5-2-fable-max.html">' in index
+    assert index.count('<div class="view seg" role="radiogroup" aria-label="Rows">') == 1
+    assert '<label for="view-all">All runs <span class="count">3</span></label>' in index
+    assert 'id="view-latest" value="latest" checked>' in index
+    assert "body:has(#view-latest:checked) tr.extra {\n  display: none;\n}" in style
     assert '<span class="providers">' not in index
     assert index.count("<details>") == 7 and "<h2>About</h2>" in index and re.search(r'src="charts\.js\?v=\w+"', index)
     # Every page links the team page: a card per member, a contact, and a citation listing the same people in order.
@@ -185,8 +195,8 @@ def test_site_ranks_one_run_per_model_overall_and_per_corpus(tmp_path: Path) -> 
     # corpora.
     overall = _chart(index)
     assert [[n, round(v, 3)] for n, v in overall["baselines"]] == [["cmix v21", 7.346], ["XZ Utils", 3.842]]
-    assert [(s["model"], s["curve"]) for s in overall["series"]] == [
-        ("claude-5-2-fable", [[1.0, 1.0, 0.0], [2.0, 3.0, 5.6564], [12.0, 24.0, 6.691]])
+    assert [(s["model"], s["curve"], s["latest"]) for s in overall["series"]] == [
+        ("claude-5-2-fable", [[1.0, 1.0, 0.0], [2.0, 3.0, 5.6564], [12.0, 24.0, 6.691]], True)
     ]
     assert '<meta property="og:image" content="https://facebookresearch.github.io/compression_bench/og.png">' in index
     assert (
@@ -199,10 +209,12 @@ def test_site_ranks_one_run_per_model_overall_and_per_corpus(tmp_path: Path) -> 
     assert 'href="../models/claude-5-2-fable.html"' in page and 'href="../corpora.html"' in page
     assert '<tr class="prov-anthropic" data-href="../models/claude-5-2-fable.html">' in page
     chart = _chart(page)
-    assert (chart["baselines"], [(s["model"], s["dash"]) for s in chart["series"]]) == (
+    assert (chart["baselines"], [(s["model"], s["dash"], s["latest"]) for s in chart["series"]]) == (
         [["XZ Utils", cs], ["cmix v21", 9_667_667 / 1_374_700]],
-        [("claude-5-2-fable", False), ("gpt-6-2-sol", False), ("claude-5-2-fable-max", True)],
+        [("claude-5-2-fable", False, True), ("gpt-6-2-sol", False, True), ("claude-5-2-fable-max", True, False)],
     )
+    assert '<tr class="prov-anthropic extra" data-href="../models/claude-5-2-fable-max.html">' in page
+    assert '<label for="view-all">All runs <span class="count">3</span></label>' in page
     # Scores show four significant figures, the baselines too.
     assert "<dt>XZ Utils</dt><dd>3.463× " in page and "<dt>cmix v21</dt><dd>7.033× " in page and ">6.926×<" in page
     # Standard terms (compressed size, bits per byte), and hints that show at once on hover, focus or tap: data-tip,
@@ -300,3 +312,27 @@ def test_overall_compares_with_xz_and_hides_cmix_where_unmeasured(tmp_path: Path
     ] and "<dt>FLAC</dt>" in eroica
     # A baseline goes by its tool's name; the command it ran shows under the name.
     assert '<td>FLAC<small class="sub mono">flac -8 -e -p</small></td>' in eroica
+
+
+def test_short_list_is_each_current_model_at_its_best_thinking_level() -> None:
+    def row(entry: str, model: str, score: float | None) -> dict:
+        return {"base": False, "model": entry, "model_id": model, "score": score}
+
+    rows = [
+        row("claude-5-1-fable", "claude-5-1-fable", 4.5),
+        row("gpt-6-2-astra-max", "gpt-6-2-astra", 4.3),
+        row("claude-5-2-fable", "claude-5-2-fable", 4.2),
+        row("gpt-6-2-astra", "gpt-6-2-astra", 4.1),
+        {"base": True, "model": "XZ Utils", "score": 2.8},
+        row("claude-5-2-fable-max", "claude-5-2-fable", 0.0),
+        row("Kimi-K3.1-Pro-max", "Kimi-K3.1-Pro", None),
+        row("Kimi-K3.1-Pro", "Kimi-K3.1-Pro", 3.0),
+    ]
+    # Claude Fable 5.1 is an earlier generation, so its best score does not keep it; a thinking level scored 0 (an
+    # invalid run) loses to its model's other level, and a score on every corpus beats none.
+    assert [r["model"] for r in short_list(rows) if r["latest"]] == [
+        "gpt-6-2-astra-max",
+        "claude-5-2-fable",
+        "XZ Utils",
+        "Kimi-K3.1-Pro",
+    ]

@@ -5,7 +5,7 @@
   LICENSE file in the root directory of this source tree.
 #}
 {% extends "base.html" %}
-{% from "macros.html" import preview %}
+{% from "macros.html" import preview, view_toggle %}
 {% set page = "corpus" %}
 {% block title %}{{ c.name }} · compression_bench{% endblock %}
 {% block main %}
@@ -29,6 +29,7 @@
 </header>
 
 {% if c.models %}
+{{ view_toggle(c.rows) }}
 <div class="table-card scroll">
   <table class="runs">
     <thead>
@@ -54,7 +55,7 @@
       </tr>
       {% else %}
       {% set href = "../models/" ~ (r.model | urlencode) ~ ".html" %}
-      <tr class="prov-{{ r.provider | lower | replace(" ", "-") }}" data-href="{{ href }}">
+      <tr class="prov-{{ r.provider | lower | replace(" ", "-") }}{% if not r.latest %} extra{% endif %}" data-href="{{ href }}">
         <td><a class="model" href="{{ href }}">{{ r.name }}</a></td>
         <td class="num score">{{ r.score | x }}{% if not r.valid %} <span class="invalid">invalid</span>{% endif %}</td>
         <td class="num">{{ r.module_bytes | size if r.module_bytes else "–" }}</td>

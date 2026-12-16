@@ -62,6 +62,9 @@ COLORS = {
     "gpt-6-2-sol": 6,
     "Kimi-K3.1-Pro": 7,
 }
+# Earlier generations of a current model line. The short list leaves them out, along with every thinking level of a
+# current model but its best.
+SUPERSEDED = {"claude-5-1-fable", "gpt-6-astra", "gpt-6-luna", "gpt-6-1-terra"}
 PROVIDERS = {"claude": "Anthropic", "gpt": "OpenAI", "gemini": "Google", "Kimi": "Moonshot AI", "DeepSeek": "DeepSeek"}
 # Display names of the model IDs in the records; other models show their ID.
 NAMES = {
@@ -186,12 +189,27 @@ def ranked(rows: list[dict]) -> list[dict]:
     return rows
 
 
+def short_list(rows: list[dict]) -> list[dict]:
+    """Mark the rows of the short list, `latest`: each current model at its best thinking level, where a score over
+    every corpus beats a partial one. Baselines stay on it."""
+    best: dict[str, dict] = {}
+    for r in rows:
+        if not r["base"] and r["model_id"] not in SUPERSEDED:
+            b = best.setdefault(r["model_id"], r)
+            if (r["score"] is not None, r["score"] or 0) > (b["score"] is not None, b["score"] or 0):
+                best[r["model_id"]] = r
+    for r in rows:
+        r["latest"] = r["base"] or best.get(r["model_id"]) is r
+    return rows
+
+
 def site_data(results: Path) -> dict:
     paths = sorted(results.glob("*/*.json"))
     records = select([json.loads(p.read_text()) for p in paths])
     entries = {entry(r["run"]) for r in records}
     model = {
         k: {
+            "model_id": m,
             "name": NAMES.get(m, m) + (f" ({e})" if e else ""),
             # A thinking level keeps its model's color and draws dashed.
             "color": COLORS.get(m),
@@ -257,7 +275,7 @@ def site_data(results: Path) -> dict:
                 "source": source,
                 "baselines": bases,
                 "models": len(runs),
-                "rows": ranked(rows),
+                "rows": short_list(ranked(rows)),
                 "preview": PREVIEWS[name] | ({"badge": BADGES[name]} if name in BADGES else {}),
             }
         )
@@ -314,7 +332,7 @@ def site_data(results: Path) -> dict:
             {"name": b, "key": cs[0]["bucket"], "files": [c["name"] for c in cs], "share": len(cs) / len(corpora)}
             for b, cs in buckets.items()
         ],
-        "overall": ranked(overall),
+        "overall": short_list(ranked(overall)),
     }
 
 
@@ -322,7 +340,7 @@ def build(results: Path, out: Path) -> list[Path]:
     data = site_data(results)
 
     def series(rows: list[dict]) -> list[dict]:
-        keys = ("model", "name", "color", "dash", "score", "curve")
+        keys = ("model", "name", "color", "dash", "score", "curve", "latest")
         return [{k: r[k] for k in keys} for r in rows if not r["base"]]
 
     def baseline_lines(c: dict) -> list[list]:
