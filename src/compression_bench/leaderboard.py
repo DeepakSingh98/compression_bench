@@ -109,8 +109,8 @@ SOURCES = {
 
 def entry(run: dict) -> tuple[str, str, str | None]:
     """(entry, model ID, reasoning effort the run asked for). A run that asks for an effort competes as its own entry,
-    `<model>-<effort>`, like another version of the model. Responses API runs pass `reasoning`, chat completions runs
-    `reasoning_effort`."""
+    `<model>-<effort>`, like another version of the model. Responses and Messages API runs pass `reasoning`, chat
+    completions runs `reasoning_effort`."""
     kw = run.get("model_kwargs") or {}
     m, e = run["model_name"].split("/")[-1], kw.get("reasoning", {}).get("effort") or kw.get("reasoning_effort")
     return (f"{m}-{e}" if e else m), m, e

@@ -77,7 +77,10 @@ def build_image(
 def run(
     corpus: str = typer.Argument(..., help=f"One of: {', '.join(CORPORA)}"),
     model: str = typer.Option(..., "-m", "--model", help="litellm model name"),
-    model_class: str = typer.Option("", help="mini-swe-agent model class, e.g. litellm_response for the Responses API"),
+    model_class: str = typer.Option(
+        "",
+        help="mini-swe-agent model class: litellm_response (Responses API), anthropic_messages (streamed Messages API)",
+    ),
     output: Path = typer.Option(..., "-o", "--output", help="Run directory; writes OUTPUT/<corpus>/"),
     hours: float = typer.Option(6.0, help="Acting-time budget"),
     untimed: bool = typer.Option(False, help="Hide the time budget from the agent"),

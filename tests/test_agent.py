@@ -247,3 +247,95 @@ def test_response_model_drops_reasoning_items_the_deployment_cannot_decrypt(monk
     ]
     assert model._query(messages) == "ok"
     assert sent[-1] == [messages[0], messages[2]]
+
+
+def test_messages_model_streams_a_reply_and_sends_merged_tool_results_without_earlier_thinking(monkeypatch) -> None:
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from compression_bench.agent import OBSERVATION_TEMPLATE, MessagesModel, RejectedRequest
+
+    events = [
+        {"type": "message_start", "message": {"id": "msg_1", "model": "claude-x", "usage": {"input_tokens": 5}}},
+        {"type": "ping"},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "redacted_thinking", "data": "abc"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_stop", "index": 1},
+        {"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "t2", "name": "bash"}},
+        {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": '{"comm'}},
+        {
+            "type": "content_block_delta",
+            "index": 2,
+            "delta": {"type": "input_json_delta", "partial_json": 'and": "ls"}'},
+        },
+        {"type": "content_block_stop", "index": 2},
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "tool_use"},
+            "usage": {"output_tokens": 9, "cache_read_input_tokens": 100},
+        },
+        {"type": "message_stop"},
+    ]
+    sent, statuses = [], [200]
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            sent.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(statuses.pop())
+            self.end_headers()
+            self.wfile.write("".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    model = MessagesModel(
+        model_name="openai/claude-x",
+        model_kwargs={"reasoning": {"effort": "max"}, "max_output_tokens": 128000},
+        observation_template=OBSERVATION_TEMPLATE,
+    )
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "task"},
+        {
+            "role": "assistant",
+            "content": [{"type": "redacted_thinking", "data": "old"}, {"type": "tool_use", "id": "t1"}],
+        },
+        {"role": "tool", "tool_call_id": "t1", "content": "out"},
+        {"role": "user", "content": "keep going"},
+    ]
+    reply = model.query(messages)
+    assert reply["content"] == [
+        {"type": "redacted_thinking", "data": "abc"},
+        {"type": "tool_use", "id": "t2", "name": "bash", "input": {"command": "ls"}},
+    ]
+    assert reply["extra"]["actions"] == [{"command": "ls", "tool_call_id": "t2"}]
+    assert reply["extra"]["response"]["usage"]["prompt_tokens"] == 105
+    assert reply["extra"]["response"]["usage"]["completion_tokens"] == 9
+    body = sent[-1]
+    assert (body["model"], body["max_tokens"], body["output_config"], body["system"]) == (
+        "claude-x",
+        128000,
+        {"effort": "max"},
+        "sys",
+    )
+    assert body["messages"][1] == {"role": "assistant", "content": [{"type": "tool_use", "id": "t1"}]}
+    assert messages[2]["content"][0] == {"type": "redacted_thinking", "data": "old"}
+    assert body["messages"][2] == {
+        "role": "user",
+        "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "out"},
+            {"type": "text", "text": "keep going", "cache_control": {"type": "ephemeral"}},
+        ],
+    }
+    assert "cache_control" not in messages[-1]
+    statuses.append(400)
+    with pytest.raises(RejectedRequest):
+        model.query(messages)
+    assert len(sent) == 2
+    server.shutdown()

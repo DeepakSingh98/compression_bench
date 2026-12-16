@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import os
 import re
 import shutil
 import subprocess
@@ -21,13 +23,18 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
+import httpx
 import litellm
 from minisweagent.agents.default import AgentConfig, DefaultAgent
 from minisweagent.environments.docker import DockerEnvironment
 from minisweagent.exceptions import FormatError, LimitsExceeded, Submitted
-from minisweagent.models import get_model
+from minisweagent.models import GLOBAL_MODEL_STATS, get_model
+from minisweagent.models.litellm_model import LitellmModel
 from minisweagent.models.litellm_response_model import LitellmResponseModel
+from minisweagent.models.utils.actions_toolcall import BASH_TOOL, parse_toolcall_actions
+from minisweagent.models.utils.retry import retry
 
 from compression_bench.corpora import Corpus
 from compression_bench.prompts import SUBMISSION_PATH, system_prompt, user_prompt
@@ -89,7 +96,126 @@ class ResponseModel(LitellmResponseModel):
             return super()._query(stateless, **kwargs)
 
 
-MODEL_CLASSES = {"litellm_response": f"{__name__}.ResponseModel"}
+class RejectedRequest(Exception):
+    """A 4xx other than 408 or 429: the request itself is wrong, so retrying it cannot help."""
+
+
+class MessagesModel(LitellmModel):
+    """Anthropic Messages API, streamed, for Claude behind a gateway that drops a request silent for ~600 s.
+
+    That gateway's Responses API sends nothing until the reply is done, so a long thinking turn never returns; a
+    streamed Messages call starts at once and pings while the model thinks. Takes the Responses API `model_kwargs` of
+    the other Claude runs (`reasoning.effort`, `max_output_tokens`), so its runs compete as the same entry. Replies are
+    kept as content blocks, but earlier thinking is not sent back: the Responses API path keeps none in the prompt
+    either, and a thinking block is bound to the exact prefix it followed, which context truncation changes.
+    ANTHROPIC_BASE_URL (default https://api.anthropic.com) and ANTHROPIC_API_KEY name the endpoint.
+    """
+
+    abort_exceptions = (RejectedRequest, KeyboardInterrupt)
+
+    def query(self, messages: list[dict], **kwargs) -> dict:
+        for attempt in retry(logger=logging.getLogger("messages_model"), abort_exceptions=self.abort_exceptions):
+            with attempt:
+                content, response = self._stream(messages)
+        GLOBAL_MODEL_STATS.add(0.0)
+        extra = {"response": response, "cost": 0.0}
+        tool_calls = [
+            SimpleNamespace(id=b["id"], function=SimpleNamespace(name=b["name"], arguments=json.dumps(b["input"])))
+            for b in content
+            if b["type"] == "tool_use"
+        ]
+        try:
+            actions = parse_toolcall_actions(
+                tool_calls,
+                format_error_template=self.config.format_error_template,
+                template_kwargs={"finish_reason": response["stop_reason"]},
+            )
+        except FormatError as e:
+            e.messages[0]["extra"].update(extra)
+            raise
+        return {
+            "role": "assistant",
+            "content": content,
+            "extra": {"actions": actions, **extra, "timestamp": time.time()},
+        }
+
+    def _stream(self, messages: list[dict]) -> tuple[list[dict], dict]:
+        """One streamed call: (reply content blocks, response metadata with chat-style token counts)."""
+        system, turns = "", []
+        for m in messages:
+            if m["role"] == "system":
+                system = m["content"]
+            elif m["role"] == "assistant":
+                turns.append({"role": "assistant", "content": [b for b in m["content"] if "thinking" not in b["type"]]})
+            else:
+                # Tool results and any user text after them form one user turn.
+                block = (
+                    {"type": "tool_result", "tool_use_id": m["tool_call_id"], "content": m["content"]}
+                    if m["role"] == "tool"
+                    else {"type": "text", "text": m["content"]}
+                )
+                if turns[-1:] and turns[-1]["role"] == "user":
+                    turns[-1]["content"].append(block)
+                else:
+                    turns.append({"role": "user", "content": [block]})
+        turns[-1]["content"][-1]["cache_control"] = {"type": "ephemeral"}
+        kw, tool = self.config.model_kwargs, BASH_TOOL["function"]
+        body = {
+            "model": self.config.model_name.split("/")[-1],
+            "max_tokens": kw.get("max_output_tokens", 32000),
+            "system": system,
+            "messages": turns,
+            "tools": [{"name": tool["name"], "description": tool["description"], "input_schema": tool["parameters"]}],
+            "thinking": {"type": "adaptive"},
+            "stream": True,
+        } | ({"output_config": {"effort": kw["reasoning"]["effort"]}} if "reasoning" in kw else {})
+        blocks, response, usage, done = {}, {"created_at": time.time()}, {}, False
+        with httpx.stream(
+            "POST",
+            os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com") + "/v1/messages",
+            headers={"x-api-key": os.environ["ANTHROPIC_API_KEY"], "anthropic-version": "2023-06-01"},
+            json=body,
+            timeout=httpx.Timeout(600, connect=60),
+        ) as r:
+            if r.status_code >= 400:
+                r.read()
+                rejected = r.status_code < 500 and r.status_code not in (408, 429)
+                raise (RejectedRequest if rejected else RuntimeError)(f"HTTP {r.status_code}: {r.text}")
+            for line in r.iter_lines():
+                if not line.startswith("data:"):
+                    continue
+                ev = json.loads(line[5:])
+                match ev["type"]:
+                    case "message_start":
+                        response |= {"id": ev["message"]["id"], "model": ev["message"]["model"]}
+                        usage |= ev["message"]["usage"]
+                    case "content_block_start":
+                        blocks[ev["index"]] = ev["content_block"]
+                    case "content_block_delta":
+                        k = {"text_delta": "text", "thinking_delta": "thinking", "signature_delta": "signature"}.get(
+                            ev["delta"]["type"], "partial_json"
+                        )
+                        blocks[ev["index"]][k] = blocks[ev["index"]].get(k, "") + ev["delta"][k]
+                    case "content_block_stop":
+                        if (b := blocks[ev["index"]])["type"] == "tool_use":
+                            b["input"] = json.loads(b.pop("partial_json", "") or "{}")
+                    case "message_delta":
+                        response["stop_reason"] = ev["delta"]["stop_reason"]
+                        usage |= ev["usage"]
+                    case "message_stop":
+                        done = True
+                    case "error":
+                        raise RuntimeError(f"stream error: {ev['error']}")
+        if not done:
+            raise RuntimeError("stream ended before message_stop")
+        prompt = sum(
+            usage.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+        )
+        response["usage"] = usage | {"prompt_tokens": prompt, "completion_tokens": usage["output_tokens"]}
+        return [b for _, b in sorted(blocks.items()) if b["type"] != "text" or b["text"]], response
+
+
+MODEL_CLASSES = {"litellm_response": f"{__name__}.ResponseModel", "anthropic_messages": f"{__name__}.MessagesModel"}
 
 
 @dataclass
