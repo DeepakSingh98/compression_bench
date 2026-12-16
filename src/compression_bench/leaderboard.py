@@ -62,13 +62,14 @@ COLORS = {
     "gpt-6-2-sol": 6,
     "Kimi-K3.1-Pro": 7,
 }
-PROVIDERS = {"claude": "Anthropic", "gpt": "OpenAI", "gemini": "Google", "Kimi": "Moonshot AI"}
+PROVIDERS = {"claude": "Anthropic", "gpt": "OpenAI", "gemini": "Google", "Kimi": "Moonshot AI", "DeepSeek": "DeepSeek"}
 # Display names of the model IDs in the records; other models show their ID.
 NAMES = {
     "claude-5-1-fable": "Claude Fable 5.1",
     "claude-5-2-fable": "Claude Fable 5.2",
     "claude-5-5-opus": "Claude Opus 5.5",
     "claude-5-5-sonnet": "Claude Sonnet 5.5",
+    "DeepSeek-V4.1-Flash-1214": "DeepSeek V4.1 Flash",
     "gemini-4-carbon": "Gemini 4 Carbon",
     "gemini-4-hydrogen": "Gemini 4 Hydrogen",
     "gemini-4-neon": "Gemini 4 Neon",
