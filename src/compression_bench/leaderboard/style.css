@@ -441,6 +441,13 @@ tr[data-href]:hover td {
 :is(.lb, .runs) tr:not(.base) td:not(:first-child, .score) {
   color: color-mix(in srgb, var(--text) 75%, transparent);
 }
+/* A run's thinking level and context strategy are details of its name. */
+.main-table .effort {
+  white-space: nowrap;
+  font-size: 0.8em;
+  font-weight: 400;
+  color: var(--faint);
+}
 .score {
   font: 700 15px var(--mono);
   color: var(--accent);
@@ -1427,12 +1434,6 @@ tr.base td.num {
   }
   .main-table th.num small {
     display: none;
-  }
-  .main-table .effort {
-    white-space: nowrap;
-    font-size: 0.875em;
-    font-weight: 400;
-    color: var(--muted);
   }
   .flow ol {
     grid-template-columns: 1fr;

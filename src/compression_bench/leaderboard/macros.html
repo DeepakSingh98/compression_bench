@@ -18,7 +18,7 @@
 {# The short list or every run; CSS hides the rows (and charts.js the curves) left off the short list. #}
 {% macro view_toggle(rows) -%}
 <div class="view seg" role="radiogroup" aria-label="Rows">
-  <input type="radio" name="view" id="view-latest" value="latest" checked><label for="view-latest" data-tip="Each current model at its best thinking level">Latest models</label>
+  <input type="radio" name="view" id="view-latest" value="latest" checked><label for="view-latest" data-tip="Each current model at its best thinking level and context handling">Latest models</label>
   <input type="radio" name="view" id="view-all" value="all"><label for="view-all">All runs <span class="count">{{ rows | rejectattr("base") | list | length }}</span></label>
 </div>
 {%- endmacro %}

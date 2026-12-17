@@ -111,13 +111,16 @@ SOURCES = {
 }
 
 
-def entry(run: dict) -> tuple[str, str, str | None]:
-    """(entry, model ID, reasoning effort the run asked for). A run that asks for an effort competes as its own entry,
-    `<model>-<effort>`, like another version of the model. Responses and Messages API runs pass `reasoning`, chat
-    completions runs `reasoning_effort`."""
+def entry(run: dict) -> tuple[str, str, str | None, str]:
+    """(entry, model ID, reasoning effort the run asked for, context handling). A run that asks for an effort competes
+    as its own entry, `<model>-<effort>`, like another version of the model, and so does a run that compacts its
+    context, `<model>[-<effort>]-compaction`. Responses and Messages API runs pass `reasoning`, chat completions runs
+    `reasoning_effort`; runs from before compaction name no `context_strategy` and truncate."""
     kw = run.get("model_kwargs") or {}
     m, e = run["model_name"].split("/")[-1], kw.get("reasoning", {}).get("effort") or kw.get("reasoning_effort")
-    return (f"{m}-{e}" if e else m), m, e
+    c = "compaction" if run.get("context_strategy") == "compact" else "truncation"
+    k = f"{m}-{e}" if e else m
+    return (f"{k}-compaction" if c == "compaction" else k), m, e, c
 
 
 def select(records: list[dict]) -> list[dict]:
@@ -190,8 +193,8 @@ def ranked(rows: list[dict]) -> list[dict]:
 
 
 def short_list(rows: list[dict]) -> list[dict]:
-    """Mark the rows of the short list, `latest`: each current model at its best thinking level, where a score over
-    every corpus beats a partial one. Baselines stay on it."""
+    """Mark the rows of the short list, `latest`: each current model at its best thinking level and context handling,
+    where a score over every corpus beats a partial one. Baselines stay on it."""
     best: dict[str, dict] = {}
     for r in rows:
         if not r["base"] and r["model_id"] not in SUPERSEDED:
@@ -206,19 +209,19 @@ def short_list(rows: list[dict]) -> list[dict]:
 def site_data(results: Path) -> dict:
     paths = sorted(results.glob("*/*.json"))
     records = select([json.loads(p.read_text()) for p in paths])
-    entries = {entry(r["run"]) for r in records}
-    model = {
-        k: {
+    model = {}
+    for k, m, e, c in sorted({entry(r["run"]) for r in records}):
+        tags = [t for t in (e, c) if t not in (None, "truncation")]
+        model[k] = {
             "model_id": m,
-            "name": NAMES.get(m, m) + (f" ({e})" if e else ""),
-            # A thinking level keeps its model's color and draws dashed.
+            "name": NAMES.get(m, m) + (f" ({', '.join(tags)})" if tags else ""),
+            # A thinking level or compaction keeps its model's color and draws dashed.
             "color": COLORS.get(m),
-            "dash": e is not None,
+            "dash": bool(tags),
             "provider": PROVIDERS.get(m.split("-")[0]),
             "thinking": e or DEFAULT_THINKING.get(m.split("-")[0], "default"),
+            "context": c,
         }
-        for k, m, e in sorted(entries)
-    }
     corpora = []
     for name, corpus in CORPORA.items():
         runs = [r for r in records if r["final"]["corpus"] == name]
@@ -234,7 +237,7 @@ def site_data(results: Path) -> dict:
                     "rank": None,
                     "model": m,
                     **model[m],
-                    "agent": r["run"].get("agent", AGENT),
+                    "agent": r["run"].get("agent", f"{AGENT} ({model[m]['context']})"),
                     "score": final["reward"] * scale,
                     "valid": final["valid"] == 1.0,
                     "module_bytes": final.get("module_bytes"),
@@ -318,6 +321,7 @@ def site_data(results: Path) -> dict:
         buckets.setdefault(BUCKETS[c["modality"]], []).append(c)
     return {
         "machine": MACHINE_VERSION,
+        "agent": AGENT,
         "repo": REPO,
         "url": URL,
         "team": TEAM,

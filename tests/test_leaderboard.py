@@ -94,7 +94,7 @@ def test_site_ranks_one_run_per_model_overall_and_per_corpus(tmp_path: Path) -> 
     assert [r["latest"] for r in data["overall"]] == [True, True, True, False, True]
     b, bmax, a = data["overall"][1], data["overall"][3], data["overall"][4]
     assert (_r3(b["scores"]), b["tokens"], b["calls"], b["budget"], b["provider"], b["color"], b["agent"]) == (
-        [6.926, 6.472], 14_000_000, 4, "12h", "Anthropic", 0, "mini-SWE-agent"
+        [6.926, 6.472], 14_000_000, 4, "12h", "Anthropic", 0, "mini-SWE-agent (truncation)"
     )  # fmt: skip
     # Thinking is the effort a run asked for, else the API default: medium for GPT models, unreported for the rest. A
     # thinking level keeps its model's color and draws dashed.
@@ -152,12 +152,15 @@ def test_site_ranks_one_run_per_model_overall_and_per_corpus(tmp_path: Path) -> 
         "Tokens",
     ]
     assert index.index('<div class="files">') < index.index('<div class="ttc-overall">') < index.index("<h2>About</h2>")
-    # Thinking stays with the model name, while the shared agent, acting limit and update sit below the compact table.
-    assert 'id="detailed"' not in index and "<th>Agent</th>" not in index
+    # Thinking and context strategy stay with the model name; the shared agent, the acting limit, the update and what
+    # the parentheses and each context strategy mean sit below the compact table.
+    assert 'id="detailed"' not in index and "<th>Agent</th>" not in index and 'class="context"' not in index
+    assert "In parentheses: thinking level, context strategy." in index
     assert '<p class="board-caption">mini-SWE-agent with 12h acting limit · Last updated ' in index
+    assert '<a href="https://github.com/SWE-agent/mini-swe-agent/tree/context-management">' in index
     assert '<div class="table-card main-table">' in index
     assert all(
-        f'>{m} <span class="effort">({e})</span></a>' in index
+        f'>{m} <span class="effort">({e}, truncation)</span></a>' in index
         for m, e in (("Claude Fable 5.2", "default"), ("Claude Fable 5.2", "max"), ("GPT-6.2 Sol", "medium"))
     )
     style = (out / "style.css").read_text()
@@ -296,7 +299,7 @@ def test_overall_compares_with_xz_and_hides_cmix_where_unmeasured(tmp_path: Path
     tbody = re.search(r"<tbody>.*</tbody>", index, re.DOTALL)[0]
     assert 'popovertarget="xz-help">XZ Utils</button>' in tbody and "<td>cmix v21" not in tbody
     assert (
-        '<a class="model" href="models/claude-5-5-opus.html">Claude Opus 5.5 <span class="effort">(default)</span></a>'
+        '<a class="model" href="models/claude-5-5-opus.html">Claude Opus 5.5 <span class="effort">(default, truncation)</span></a>'
         in index
     )
     model = (tmp_path / "site/models/claude-5-5-opus.html").read_text()
@@ -336,3 +339,39 @@ def test_short_list_is_each_current_model_at_its_best_thinking_level() -> None:
         "XZ Utils",
         "Kimi-K3.1-Pro",
     ]
+
+
+def test_compaction_is_an_entry_of_its_own_and_the_short_list_keeps_the_better(tmp_path: Path) -> None:
+    def compacted(record: dict) -> dict:
+        record["run"]["context_strategy"] = "compact"
+        return record
+
+    _write(
+        tmp_path / "results",
+        {
+            "cedict/gemini-4-neon__12h": _record("gemini-4-neon", 12, [(12, 1.0)], 2_791_784, "cedict"),
+            "cedict/gemini-4-neon__12hc": compacted(_record("gemini-4-neon", 12, [(12, 2.0)], 1_395_892, "cedict")),
+            "cedict/gpt-6-2-astra__12hmaxc": compacted(
+                _record("gpt-6-2-astra", 12, [(12, 1.5)], 1_861_189, "cedict", reasoning={"effort": "max"})
+            ),
+        },
+    )
+    # Runs from before compaction truncate. A compacting run competes as its own entry, named, dashed and labeled by its
+    # context handling, and the short list keeps each model's better entry.
+    assert [
+        (r["model"], r["name"], r["agent"], r["dash"], r["latest"])
+        for r in site_data(tmp_path / "results")["overall"]
+        if not r["base"]
+    ] == [
+        ("gemini-4-neon-compaction", "Gemini 4 Neon (compaction)", "mini-SWE-agent (compaction)", True, True),
+        ("gpt-6-2-astra-max-compaction", "GPT-6.2 Astra (max, compaction)", "mini-SWE-agent (compaction)", True, True),
+        ("gemini-4-neon", "Gemini 4 Neon", "mini-SWE-agent (truncation)", False, False),
+    ]
+    build(tmp_path / "results", tmp_path / "site")
+    index = (tmp_path / "site/index.html").read_text()
+    assert '>Gemini 4 Neon <span class="effort">(default, compaction)</span></a>' in index
+    assert '>GPT-6.2 Astra <span class="effort">(max, compaction)</span></a>' in index
+    assert '>Gemini 4 Neon <span class="effort">(default, truncation)</span></a>' in index
+    assert '<tr class="prov-google extra" data-href="models/gemini-4-neon.html">' in index
+    model = (tmp_path / "site/models/gemini-4-neon-compaction.html").read_text()
+    assert "<h1>Gemini 4 Neon (compaction)</h1>" in model and " · mini-SWE-agent (compaction) · " in model
